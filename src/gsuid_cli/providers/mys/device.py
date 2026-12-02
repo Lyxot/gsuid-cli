@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import string
@@ -26,6 +27,8 @@ from gsuid_cli.providers.mys.constants import (
     PROVIDER,
     SAVE_DEVICE_PATH,
 )
+
+LEGACY_SHARED_FAKE_FP = "38d7f191c78a0"
 
 
 class MysDeviceMixin:
@@ -116,8 +119,12 @@ class MysDeviceMixin:
         headers = self._device_headers_by_uid.get(uid)
         if headers is None:
             headers = _stored_device_headers(uid, self.http.output_dir)
-            if headers is None:
-                device_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"gsuid-cli:mys:{uid}")).lower()
+            if headers is None or not headers["x-rpc-device_fp"]:
+                device_id = (
+                    headers["x-rpc-device_id"]
+                    if headers is not None
+                    else str(uuid.uuid5(uuid.NAMESPACE_URL, f"gsuid-cli:mys:{uid}")).lower()
+                )
                 seed_id = str(uuid.uuid4()).lower()
                 seed_time = str(int(time.time() * 1000))
                 headers = {
@@ -227,14 +234,18 @@ def _random_device_id() -> str:
 def _stored_device_headers(uid: str, output_dir: str | None) -> dict[str, str] | None:
     with state_db(output_dir) as conn:
         row = conn.execute(
-            "SELECT device_id, device_fp FROM accounts WHERE uid = ?",
+            "SELECT device_id, device_fp, device_info FROM accounts WHERE uid = ?",
             (uid,),
         ).fetchone()
     if row is None or not row["device_id"] or not row["device_fp"]:
         return None
     return {
         "x-rpc-device_id": str(row["device_id"]),
-        "x-rpc-device_fp": str(row["device_fp"]),
+        "x-rpc-device_fp": (
+            ""
+            if row["device_fp"] == LEGACY_SHARED_FAKE_FP and not row["device_info"]
+            else str(row["device_fp"])
+        ),
     }
 
 
@@ -339,9 +350,9 @@ def _device_fp_body(
     device: str = "PHK110",
     device_type: str = "OP5913L1",
     board: str = "taro",
-    oaid: str = "1f1971b188c472f0",
+    oaid: str | None = None,
     device_info: str = (
-        "OnePlus/PHK110/OP5913L1:13/SKQ1.221119.001/T.1328291_b9_41:user/release-keys"
+        "OnePlus/PHK110/OP5913L1:14/SKQ1.221119.001/T.1328291_b9_41:user/release-keys"
     ),
 ) -> dict[str, object]:
     # Ported from gsuid_core.utils.api.mys.base_request.generate_fake_fp.
@@ -352,9 +363,9 @@ def _device_fp_body(
     now_ms = int(time.time() * 1000)
     ext_fields = {
         "proxyStatus": 0,
-        "isRoot": 1,
+        "isRoot": 0,
         "romCapacity": "512",
-        "deviceName": "PrivatePhone",
+        "deviceName": model_name,
         "productName": device,
         "romRemain": "491",
         "hostname": "dg02-pool06-kvm82",
@@ -393,13 +404,15 @@ def _device_fp_body(
         "buildTags": "release-keys",
         "packageName": "com.mihoyo.hyperion",
         "networkType": "WiFi",
-        "oaid": oaid,
-        "debugStatus": 1,
+        "oaid": oaid
+        if oaid is not None
+        else hashlib.md5(f"oaid:{device_id}".encode()).hexdigest()[:16],
+        "debugStatus": 0,
         "ramCapacity": str(random_data),
         "magnetometer": "27.1084x-48.5804x-24.8758",
         "display": f"{model_name}_{sys_version}.0.0.810(CN01)",
         "appInstallTimeDiff": str(now_ms),
-        "packageVersion": "2.20.2",
+        "packageVersion": APP_VERSION,
         "gyroscope": "-0.02543317x0.005725792x0.003195791",
         "batteryStatus": 50,
         "hasKeyboard": 0,
