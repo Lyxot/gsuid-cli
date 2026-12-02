@@ -28,6 +28,7 @@ from gsuid_cli.providers.mys.constants import (
     BBS_LIST_PATH,
     BBS_SIGN_SALT,
     BBS_TASKS_LIST_PATH,
+    WEB_SALT,
 )
 from gsuid_cli.renderers.player import summary as player_summary_renderer
 from gsuid_cli.renderers.player.calendar import render_player_calendar_card
@@ -275,15 +276,19 @@ def test_bbs_sign_ds_uses_sent_json_body(monkeypatch) -> None:
     assert ds == f"1000,123456,{digest}"
 
 
-def test_daily_bbs_coin_like_requests_sign_sent_body(monkeypatch) -> None:
+def test_daily_bbs_coin_like_requests_use_web_signature(monkeypatch, tmp_path) -> None:
     requests: list[httpx.Request] = []
     task_calls = 0
+    monkeypatch.setenv("GSUID_HOME", str(tmp_path))
     monkeypatch.setattr(mys_auth.time, "time", lambda: 1000)
     monkeypatch.setattr(mys_auth.random, "randint", lambda _left, _right: 123456)
+    monkeypatch.setattr(mys_auth.random, "sample", lambda _population, _k: list("abcdef"))
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal task_calls
         requests.append(request)
+        if request.url.host == "public-data-api.mihoyo.com":
+            return _json_response({"retcode": 0, "data": {"device_fp": "device-fp"}})
         if request.url.path.endswith(BBS_TASKS_LIST_PATH):
             task_calls += 1
             if task_calls > 1:
@@ -329,15 +334,12 @@ def test_daily_bbs_coin_like_requests_sign_sent_body(monkeypatch) -> None:
         '{"post_id":"post-1","is_cancel":false}',
         '{"post_id":"post-1","is_cancel":true}',
     ]
-    assert [request.headers["DS"] for request in like_requests] == [
-        _expected_bbs_sign_ds('{"post_id":"post-1","is_cancel":false}'),
-        _expected_bbs_sign_ds('{"post_id":"post-1","is_cancel":true}'),
-    ]
-
-
-def _expected_bbs_sign_ds(body: str) -> str:
-    digest = hashlib.md5(f"salt={BBS_SIGN_SALT}&t=1000&r=123456&b={body}&q=".encode()).hexdigest()
-    return f"1000,123456,{digest}"
+    digest = hashlib.md5(f"salt={WEB_SALT}&t=1000&r=abcdef".encode()).hexdigest()
+    assert [request.headers["DS"] for request in like_requests] == [f"1000,abcdef,{digest}"] * 2
+    bbs_requests = [r for r in requests if r.url.host != "public-data-api.mihoyo.com"]
+    assert {r.url.host for r in bbs_requests} == {"bbs-api.miyoushe.com"}
+    assert len({r.headers["x-rpc-device_id"] for r in bbs_requests}) == 1
+    assert {r.headers["x-rpc-device_fp"] for r in bbs_requests} == {"device-fp"}
 
 
 def _bbs_task_payload(

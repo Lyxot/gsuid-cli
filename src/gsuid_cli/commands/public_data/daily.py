@@ -23,6 +23,7 @@ from gsuid_cli.core.errors import EXIT_UPSTREAM, CliError
 from gsuid_cli.core.models import CommandResult
 from gsuid_cli.core.region import ensure_supported_region
 from gsuid_cli.core.render import render_image_enabled, render_result_data, render_text_enabled
+from gsuid_cli.core.secrets import SecretStore
 from gsuid_cli.providers.assets import fetch_render_images
 from gsuid_cli.providers.public import DAY_NAMES
 from gsuid_cli.renderers.daily.materials import render_daily_materials_card
@@ -141,6 +142,9 @@ def daily_bbs_coin_command(args: argparse.Namespace) -> CommandResult:
         credential_source=credential_source,
         storage_backend=storage_backend,
     )
+    refreshed_stoken = result.data.pop("refreshed_stoken", None)
+    if refreshed_stoken and credential_source == "keyring":
+        SecretStore().set_secret("stoken", uid, str(refreshed_stoken))
     if not render_text_enabled(args):
         return result
     return _daily_text_render_result(

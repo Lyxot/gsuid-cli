@@ -1,19 +1,23 @@
 from __future__ import annotations
 
+from gsuid_cli.core.errors import CliError
 from gsuid_cli.core.http import ProviderResponse, raise_for_retcode
 from gsuid_cli.core.models import CommandResult
 from gsuid_cli.core.region import ensure_supported_region
-from gsuid_cli.providers.mys.auth import _bbs_headers
+from gsuid_cli.core.state import state_db
+from gsuid_cli.providers.mys.auth import _bbs_sign_ds, _headers, _web_ds
 from gsuid_cli.providers.mys.constants import (
-    BBS_BASE_CN,
     BBS_DETAIL_PATH,
     BBS_LIKE_PATH,
     BBS_LIST_PATH,
     BBS_SHARE_PATH,
     BBS_SIGN_PATH,
     BBS_TASKS_LIST_PATH,
+    NEW_BBS_BASE_CN,
     PROVIDER,
 )
+from gsuid_cli.providers.mys.device import _device_info_parts
+from gsuid_cli.providers.mys.normalizers import _payload_data
 from gsuid_cli.text import t as _t
 
 BBS_GAMES = [
@@ -57,17 +61,38 @@ class MysBbsMixin:
         storage_backend: str | None,
     ) -> CommandResult:
         ensure_supported_region(region)
-        initial = self._bbs_task_state(stoken=stoken, region=region)
+        with state_db(self.http.output_dir) as conn:
+            row = conn.execute("SELECT device_info FROM accounts WHERE uid = ?", (uid,)).fetchone()
+        device_info = str(row["device_info"] or "") if row else ""
+        device_headers = self._device_headers(uid)
+        headers = _bbs_headers(stoken, device_headers=device_headers, device_info=device_info)
+        refreshed_stoken = None
+        try:
+            initial = self._bbs_task_state(headers=headers, region=region)
+        except CliError as exc:
+            if exc.code != "AUTH_EXPIRED":
+                raise
+            refreshed_stoken = self._upgrade_bbs_stoken(
+                stoken_cookie=stoken,
+                region=region,
+                device_id=device_headers["x-rpc-device_id"],
+                device_fp=device_headers["x-rpc-device_fp"],
+                device_info=device_info,
+            )
+            if not refreshed_stoken:
+                raise
+            headers["Cookie"] = refreshed_stoken
+            initial = self._bbs_task_state(headers=headers, region=region)
         task_state = _task_state(initial.payload)
         failures: list[str] = []
         actions: list[dict[str, object]] = []
         posts: list[dict[str, str]] = []
 
         if not _all_tasks_done(task_state):
-            posts = self._bbs_posts(stoken=stoken, region=region, failures=failures)
+            posts = self._bbs_posts(headers=headers, region=region, failures=failures)
         if not task_state["read_posts"]["completed"]:
             self._read_posts(
-                stoken=stoken,
+                headers=headers,
                 region=region,
                 posts=posts,
                 count=int(task_state["read_posts"]["remaining"]),
@@ -76,7 +101,7 @@ class MysBbsMixin:
             )
         if not task_state["share_post"]["completed"]:
             self._share_post(
-                stoken=stoken,
+                headers=headers,
                 region=region,
                 posts=posts,
                 actions=actions,
@@ -84,7 +109,7 @@ class MysBbsMixin:
             )
         if not task_state["like_posts"]["completed"]:
             self._like_posts(
-                stoken=stoken,
+                headers=headers,
                 region=region,
                 posts=posts,
                 count=int(task_state["like_posts"]["remaining"]),
@@ -93,17 +118,18 @@ class MysBbsMixin:
             )
         if not task_state["bbs_sign"]["completed"]:
             self._sign_games(
-                stoken=stoken,
+                headers=headers,
                 region=region,
                 actions=actions,
                 failures=failures,
             )
 
-        final = self._bbs_task_state(stoken=stoken, region=region)
+        final = self._bbs_task_state(headers=headers, region=region)
         final_state = _task_state(final.payload)
         return CommandResult(
             data={
                 "uid": uid,
+                "refreshed_stoken": refreshed_stoken,
                 "credential_source": credential_source,
                 "storage_backend": storage_backend,
                 "available": True,
@@ -119,14 +145,43 @@ class MysBbsMixin:
             warnings=failures,
         )
 
-    def _bbs_task_state(self, *, stoken: str, region: str) -> ProviderResponse:
+    def _bbs_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        region: str,
+        headers: dict[str, str],
+        params: dict[str, object] | None = None,
+        body: dict[str, object] | None = None,
+    ) -> ProviderResponse:
         response = self.http.request_json(
-            "GET",
-            f"{BBS_BASE_CN}{BBS_TASKS_LIST_PATH}",
+            method,
+            f"{NEW_BBS_BASE_CN}{path}",
             provider=PROVIDER,
             region=region,
             category="daily.bbs-coin",
-            headers=_bbs_headers(stoken),
+            params=params,
+            json_body=body,
+            headers={**headers, "DS": _bbs_sign_ds(body) if path == BBS_SIGN_PATH else _web_ds()},
+        )
+        if response.payload.get("retcode") in (-100, "-100"):
+            raise_for_retcode(
+                response.payload,
+                provider=PROVIDER,
+                region=region,
+                category="daily.bbs-coin",
+                source=response.source,
+                debug=self.http.debug,
+            )
+        return response
+
+    def _bbs_task_state(self, *, headers: dict[str, str], region: str) -> ProviderResponse:
+        response = self._bbs_request(
+            "GET",
+            BBS_TASKS_LIST_PATH,
+            region=region,
+            headers=headers,
         )
         raise_for_retcode(
             response.payload,
@@ -136,21 +191,20 @@ class MysBbsMixin:
             source=response.source,
             debug=self.http.debug,
         )
+        _payload_data(response.payload, "daily.bbs-coin", response.source)
         return response
 
     def _bbs_posts(
         self,
         *,
-        stoken: str,
+        headers: dict[str, str],
         region: str,
         failures: list[str],
     ) -> list[dict[str, str]]:
-        response = self.http.request_json(
+        response = self._bbs_request(
             "GET",
-            f"{BBS_BASE_CN}{BBS_LIST_PATH}",
-            provider=PROVIDER,
+            BBS_LIST_PATH,
             region=region,
-            category="daily.bbs-coin",
             params={
                 "forum_id": "26",
                 "is_good": "false",
@@ -158,7 +212,7 @@ class MysBbsMixin:
                 "page_size": 20,
                 "sort_type": 1,
             },
-            headers=_bbs_headers(stoken),
+            headers=headers,
         )
         if not _ok(response.payload):
             failures.append(
@@ -185,7 +239,7 @@ class MysBbsMixin:
     def _read_posts(
         self,
         *,
-        stoken: str,
+        headers: dict[str, str],
         region: str,
         posts: list[dict[str, str]],
         count: int,
@@ -194,14 +248,12 @@ class MysBbsMixin:
     ) -> None:
         ok = 0
         for post in posts[: max(count, 0)]:
-            response = self.http.request_json(
+            response = self._bbs_request(
                 "GET",
-                f"{BBS_BASE_CN}{BBS_DETAIL_PATH}",
-                provider=PROVIDER,
+                BBS_DETAIL_PATH,
                 region=region,
-                category="daily.bbs-coin",
                 params={"post_id": post["id"]},
-                headers=_bbs_headers(stoken),
+                headers=headers,
             )
             if _ok(response.payload):
                 ok += 1
@@ -216,7 +268,7 @@ class MysBbsMixin:
     def _share_post(
         self,
         *,
-        stoken: str,
+        headers: dict[str, str],
         region: str,
         posts: list[dict[str, str]],
         actions: list[dict[str, object]],
@@ -226,14 +278,12 @@ class MysBbsMixin:
             failures.append(_t("gsuid.providers.mys.bbs.219_28.68036480"))
             return
         post = posts[0]
-        response = self.http.request_json(
+        response = self._bbs_request(
             "GET",
-            f"{BBS_BASE_CN}{BBS_SHARE_PATH}",
-            provider=PROVIDER,
+            BBS_SHARE_PATH,
             region=region,
-            category="daily.bbs-coin",
             params={"entity_id": post["id"], "entity_type": 1},
-            headers=_bbs_headers(stoken),
+            headers=headers,
         )
         if _ok(response.payload):
             actions.append({"task": "share_post", "label": MISSION_LABELS["share_post"]})
@@ -247,7 +297,7 @@ class MysBbsMixin:
     def _like_posts(
         self,
         *,
-        stoken: str,
+        headers: dict[str, str],
         region: str,
         posts: list[dict[str, str]],
         count: int,
@@ -258,14 +308,12 @@ class MysBbsMixin:
         canceled = 0
         for post in posts[: max(count, 0)]:
             body = {"post_id": post["id"], "is_cancel": False}
-            response = self.http.request_json(
+            response = self._bbs_request(
                 "POST",
-                f"{BBS_BASE_CN}{BBS_LIKE_PATH}",
-                provider=PROVIDER,
+                BBS_LIKE_PATH,
                 region=region,
-                category="daily.bbs-coin",
-                headers=_bbs_headers(stoken, body),
-                json_body=body,
+                headers=headers,
+                body=body,
             )
             if _ok(response.payload):
                 ok += 1
@@ -277,14 +325,12 @@ class MysBbsMixin:
                 )
                 continue
             cancel_body = {"post_id": post["id"], "is_cancel": True}
-            cancel = self.http.request_json(
+            cancel = self._bbs_request(
                 "POST",
-                f"{BBS_BASE_CN}{BBS_LIKE_PATH}",
-                provider=PROVIDER,
+                BBS_LIKE_PATH,
                 region=region,
-                category="daily.bbs-coin",
-                headers=_bbs_headers(stoken, cancel_body),
-                json_body=cancel_body,
+                headers=headers,
+                body=cancel_body,
             )
             if _ok(cancel.payload):
                 canceled += 1
@@ -300,7 +346,7 @@ class MysBbsMixin:
     def _sign_games(
         self,
         *,
-        stoken: str,
+        headers: dict[str, str],
         region: str,
         actions: list[dict[str, object]],
         failures: list[str],
@@ -308,16 +354,14 @@ class MysBbsMixin:
         signed: list[str] = []
         for game in BBS_GAMES:
             body = {"gids": int(game["id"])}
-            response = self.http.request_json(
+            response = self._bbs_request(
                 "POST",
-                f"{BBS_BASE_CN}{BBS_SIGN_PATH}",
-                provider=PROVIDER,
+                BBS_SIGN_PATH,
                 region=region,
-                category="daily.bbs-coin",
-                headers=_bbs_headers(stoken, body),
-                json_body=body,
+                headers=headers,
+                body=body,
             )
-            if _ok(response.payload):
+            if _ok(response.payload) or response.payload.get("retcode") in (1008, "1008"):
                 signed.append(game["name"])
             else:
                 failures.append(
@@ -334,6 +378,27 @@ class MysBbsMixin:
                 "count": len(signed),
             }
         )
+
+
+def _bbs_headers(
+    stoken: str, *, device_headers: dict[str, str], device_info: str
+) -> dict[str, str]:
+    brand, model, sys_version = _device_info_parts(device_info)
+    return {
+        **_headers(stoken),
+        **device_headers,
+        "User-Agent": "okhttp/4.9.3",
+        "x-rpc-client_type": "2",
+        "x-rpc-sys_version": sys_version,
+        "x-rpc-channel": "miyousheluodi",
+        "x-rpc-device_name": f"{brand} {model}",
+        "x-rpc-device_model": model,
+        "x-rpc-h265_supported": "1",
+        "x-rpc-verify_key": "bll8iq97cem8",
+        "x-rpc-csm_source": "discussion",
+        "Content-Type": "application/json; charset=UTF-8",
+        "Referer": "https://app.mihoyo.com",
+    }
 
 
 def _task_state(payload: dict[str, object]) -> dict[str, dict[str, object]]:
