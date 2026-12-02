@@ -206,21 +206,6 @@ def _authkey_headers(stoken: str) -> dict[str, str]:
     }
 
 
-def _bbs_headers(stoken: str, body: dict[str, object] | None = None) -> dict[str, str]:
-    return {
-        **_headers(stoken),
-        "DS": _bbs_sign_ds(body) if body is not None else _bbs_ds(),
-        "User-Agent": "okhttp/4.8.0",
-        "x-rpc-client_type": "2",
-        "x-rpc-sys_version": "6.0.1",
-        "x-rpc-channel": "miyousheluodi",
-        "x-rpc-device_id": _generate_seed(32).upper(),
-        "x-rpc-device_name": _random_text(random.randint(1, 10)),
-        "x-rpc-device_model": "Mi 10",
-        "Referer": "https://app.mihoyo.com",
-    }
-
-
 def _web_ds() -> str:
     # Ported from gsuid_core.utils.api.mys.tools.get_web_ds_token.
     timestamp = str(int(time.time()))
