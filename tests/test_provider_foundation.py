@@ -486,6 +486,16 @@ def test_qrcode_complete_exchanges_tokens() -> None:
                 },
             }
         ),
+        _json_response({"retcode": 0, "data": {"ticket": "auth-ticket"}}),
+        _json_response(
+            {
+                "retcode": 0,
+                "data": {
+                    "token": {"token": "bbs-stoken"},
+                    "user_info": {"aid": "123456", "mid": "bbs-mid"},
+                },
+            }
+        ),
         _json_response(
             {
                 "retcode": 0,
@@ -519,14 +529,30 @@ def test_qrcode_complete_exchanges_tokens() -> None:
     assert result.data["uid"] == "100000001"
     assert result.data["account_id"] == "123456"
     assert result.data["cookie"] == "account_id=123456;cookie_token=cookie-secret"
-    assert result.data["stoken"] == "stuid=123456;stoken=stoken-secret;mid=mid-secret"
+    assert result.data["stoken"] == "stuid=123456;stoken=bbs-stoken;mid=bbs-mid"
     assert [request.url.path for request in requests] == [
         "/account/ma-cn-passport/app/queryQRLoginStatus",
+        "/account/ma-cn-verifier/app/createAuthTicketByGameBiz",
+        "/account/ma-cn-passport/app/loginByAuthTicket",
         "/account/ma-cn-session/app/exchange",
         "/account/ma-cn-session/app/exchange",
     ]
-    assert json.loads(requests[1].content)["mid"] == "mid-secret"
-    assert json.loads(requests[2].content)["dst_token_type"] == 2
+    assert json.loads(requests[1].content) == {
+        "game_biz": "bbs_cn",
+        "stoken": "stoken-secret",
+        "uid": 123456,
+        "mid": "mid-secret",
+    }
+    assert json.loads(requests[2].content) == {"ticket": "auth-ticket"}
+    assert json.loads(requests[3].content)["mid"] == "bbs-mid"
+    assert json.loads(requests[3].content)["src_token"]["token"] == "bbs-stoken"
+    assert json.loads(requests[4].content)["dst_token_type"] == 2
+    for request in requests[1:3]:
+        assert request.headers["x-rpc-device_id"] == "device-1"
+    assert requests[1].headers["x-rpc-app_id"] == "ddxf5dufpuyo"
+    assert requests[2].headers["x-rpc-app_id"] == "bll8iq97cem8"
+    assert requests[1].headers["x-rpc-device_fp"] == requests[2].headers["x-rpc-device_fp"]
+    assert requests[2].headers["DS"]
 
 
 def test_cookie_refresh_exchanges_stoken_for_cookie() -> None:

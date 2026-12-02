@@ -18,12 +18,15 @@ from gsuid_cli.providers.mys.auth import _generate_seed, _headers, _passport_ds,
 from gsuid_cli.providers.mys.constants import (
     APP_VERSION,
     CHECK_QRCODE_HYP_PATH,
+    CREATE_AUTH_TICKET_PATH,
     CREATE_QRCODE_HYP_PATH,
     EXCHANGE_TOKEN_PATH,
     GET_COOKIE_TOKEN_BY_STOKEN_PATH,
+    LOGIN_BY_AUTH_TICKET_PATH,
     PASSPORT_BASE_CN,
     PROVIDER,
 )
+from gsuid_cli.providers.mys.device import _device_info_parts
 from gsuid_cli.providers.mys.normalizers import _payload_data
 from gsuid_cli.text import t as _t
 
@@ -162,6 +165,11 @@ class MysQrcodeMixin:
             )
 
         stoken_cookie = f"stuid={stuid};stoken={stoken};mid={mid}"
+        upgraded = self._upgrade_bbs_stoken(
+            stoken_cookie=stoken_cookie, region=region, device_id=device
+        )
+        if upgraded:
+            stuid, stoken, stoken_cookie = _stoken_cookie_parts(upgraded)
         cookie_data, cookie_source = self._cookie_token_by_stoken(
             stoken=stoken,
             account_id=stuid,
@@ -194,6 +202,96 @@ class MysQrcodeMixin:
             },
             source=cookie_source,
         )
+
+    def _upgrade_bbs_stoken(
+        self,
+        *,
+        stoken_cookie: str,
+        region: str,
+        device_id: str,
+        device_fp: str | None = None,
+        device_info: str = "",
+    ) -> str | None:
+        account_id, stoken, full_cookie = _stoken_cookie_parts(stoken_cookie)
+        mid = _cookie_value(full_cookie, "mid")
+        if not mid or not account_id.isdigit():
+            return None
+        device_fp = device_fp or _generate_seed(13)
+        brand, model, sys_version = _device_info_parts(device_info)
+        try:
+            ticket_response = self.http.request_json(
+                "POST",
+                f"{PASSPORT_BASE_CN}{CREATE_AUTH_TICKET_PATH}",
+                provider=PROVIDER,
+                region=region,
+                category="auth.stoken.upgrade",
+                headers={
+                    **_hyp_qrcode_headers(device_id),
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "x-rpc-game_biz": "hyp_cn",
+                    "x-rpc-sdk_version": "2.55.2",
+                    "x-rpc-device_fp": device_fp,
+                },
+                json_body={
+                    "game_biz": "bbs_cn",
+                    "stoken": stoken,
+                    "uid": int(account_id),
+                    "mid": mid,
+                },
+            )
+            ticket_data = ticket_response.payload.get("data")
+            ticket = ticket_data.get("ticket") if isinstance(ticket_data, dict) else None
+            if (
+                ticket_response.payload.get("retcode") not in (0, "0")
+                or not isinstance(ticket, str)
+                or not ticket
+            ):
+                return None
+            body = {"ticket": ticket}
+            response = self.http.request_json(
+                "POST",
+                f"{PASSPORT_BASE_CN}{LOGIN_BY_AUTH_TICKET_PATH}",
+                provider=PROVIDER,
+                region=region,
+                category="auth.stoken.upgrade",
+                json_body=body,
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "x-rpc-app_id": "bll8iq97cem8",
+                    "x-rpc-client_type": "2",
+                    "x-rpc-game_biz": "bbs_cn",
+                    "x-rpc-app_version": APP_VERSION,
+                    "x-rpc-sdk_version": "2.44.0",
+                    "x-rpc-account_version": "2.44.0",
+                    "x-rpc-sys_version": sys_version,
+                    "x-rpc-device_id": device_id,
+                    "x-rpc-device_fp": device_fp,
+                    "x-rpc-device_name": f"{brand}%20{model}",
+                    "x-rpc-device_model": model,
+                    "x-rpc-lifecycle_id": str(uuid.uuid4()),
+                    "DS": _passport_ds(body=body),
+                    "User-Agent": "okhttp/4.9.3",
+                },
+            )
+        except CliError:
+            return None
+        data = response.payload.get("data")
+        data = data if isinstance(data, dict) else {}
+        token_data = data.get("token")
+        token = token_data.get("token") if isinstance(token_data, dict) else None
+        if (
+            response.payload.get("retcode") not in (0, "0")
+            or not isinstance(token, str)
+            or not token
+        ):
+            return None
+        user = data.get("user_info")
+        if isinstance(user, dict):
+            account_id = str(user.get("aid") or account_id)
+            mid = str(user.get("mid") or mid)
+        return f"stuid={account_id};stoken={token};mid={mid}"
 
     def refresh_cookie_from_stoken(
         self,
