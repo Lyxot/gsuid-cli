@@ -271,8 +271,9 @@ def test_bbs_partial_results_report_counts_and_failures(monkeypatch, tmp_path, s
     assert result.data["available"] is True
     assert len(result.warnings) == 10 + share_fails
     assert result.warnings == result.data["failures"]
+    assert "message=verification" in result.warnings[0]
     if share_fails:
-        assert any("message=UNKNOWN" in warning for warning in result.warnings)
+        assert "message=UNKNOWN" in result.warnings[1]
     tasks = {task["key"]: task for task in result.data["tasks"]}
     assert tasks["bbs_sign"]["completed"] is True
     assert tasks["bbs_sign"]["remaining"] == 0
