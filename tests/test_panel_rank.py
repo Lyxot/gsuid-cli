@@ -176,6 +176,8 @@ def test_panel_damage_standards_exclude_empty_placeholders() -> None:
     assert "薇斯纳" not in damage_map
     assert "米提亚" not in damage_map
     assert "瓦列里" not in damage_map
+    assert "达妮卡" not in damage_map
+    assert "安娜丝塔夏" not in damage_map
 
 
 def test_panel_7_2_data_resolves_new_characters_weapons_and_aliases() -> None:
@@ -237,6 +239,19 @@ def test_panel_7_3_resolves_characters_weapons_and_aliases() -> None:
         assert panel["weapon"]["name"] == weapon
         for alias in aliases:
             assert rank_commands._character_id(alias) == str(avatar_id)
+
+
+def test_panel_7_3_effective_scores_include_elemental_mastery() -> None:
+    artifact = {
+        "flat": {
+            "reliquarySubstats": [
+                {"appendPropId": "FIGHT_PROP_ELEMENT_MASTERY", "statValue": 19.82},
+                {"appendPropId": "FIGHT_PROP_CRITICAL_HURT", "statValue": 6.6},
+            ]
+        }
+    }
+    for name in ["达妮卡", "安娜丝塔夏"]:
+        assert artifact_effective_score(artifact, {}, {}, {"name": name}) == 2.0
 
 
 def test_panel_show_render_image_writes_card(monkeypatch, tmp_path) -> None:
