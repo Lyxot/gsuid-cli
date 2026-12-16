@@ -216,6 +216,29 @@ def test_panel_effective_scores_follow_updated_character_stats() -> None:
     assert artifact_effective_score(artifact, {}, {}, {"name": "米提亚"}) == 2.0
 
 
+def test_panel_7_3_resolves_characters_weapons_and_aliases() -> None:
+    for avatar_id, weapon_id, name, weapon, aliases in [
+        (10000147, 12517, "达妮卡", "春潮", ["Danica", "女仆长"]),
+        (10000149, 15517, "安娜丝塔夏", "银昼", ["Anastasya", "冰之女皇"]),
+    ]:
+        panel = normalized_avatar(
+            {
+                "avatarId": avatar_id,
+                "equipList": [
+                    {
+                        "itemId": weapon_id,
+                        "weapon": {"level": 90},
+                        "flat": {"itemType": "ITEM_WEAPON", "rankLevel": 5, "weaponStats": []},
+                    }
+                ],
+            }
+        )
+        assert panel["name"] == name
+        assert panel["weapon"]["name"] == weapon
+        for alias in aliases:
+            assert rank_commands._character_id(alias) == str(avatar_id)
+
+
 def test_panel_show_render_image_writes_card(monkeypatch, tmp_path) -> None:
     captured_urls: list[str] = []
     monkeypatch.setenv("GSUID_HOME", str(tmp_path / "home"))

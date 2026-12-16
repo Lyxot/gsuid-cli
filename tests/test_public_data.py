@@ -1185,6 +1185,8 @@ def test_ambr_wiki_lookup_matches_route_alias() -> None:
 
 def test_ambr_weapon_lookup_resolves_genshinuid_signature_alias() -> None:
     assert public_provider_impl._resolve_weapon_name("银缸") == "银釭"
+    assert public_provider_impl._resolve_weapon_name("女仆长专武") == "春潮"
+    assert public_provider_impl._resolve_weapon_name("冰之女皇专武") == "银昼"
 
     provider = PublicDataProvider(
         _sequence_client(
