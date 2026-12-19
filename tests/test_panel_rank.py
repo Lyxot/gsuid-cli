@@ -176,6 +176,8 @@ def test_panel_damage_standards_exclude_empty_placeholders() -> None:
     assert "薇斯纳" not in damage_map
     assert "米提亚" not in damage_map
     assert "瓦列里" not in damage_map
+    assert "达妮卡" not in damage_map
+    assert "安娜丝塔夏" not in damage_map
 
 
 def test_panel_7_2_data_resolves_new_characters_weapons_and_aliases() -> None:
@@ -214,6 +216,42 @@ def test_panel_effective_scores_follow_updated_character_stats() -> None:
     assert artifact_effective_score(artifact, {}, {}, {"name": "莫娜"}) == 0.0
     assert artifact_effective_score(artifact, {}, {}, {"name": "瓦列里"}) == 1.0
     assert artifact_effective_score(artifact, {}, {}, {"name": "米提亚"}) == 2.0
+
+
+def test_panel_7_3_resolves_characters_weapons_and_aliases() -> None:
+    for avatar_id, weapon_id, name, weapon, aliases in [
+        (10000147, 12517, "达妮卡", "春潮", ["Danica", "女仆长"]),
+        (10000149, 15517, "安娜丝塔夏", "银昼", ["Anastasya", "冰之女皇"]),
+    ]:
+        panel = normalized_avatar(
+            {
+                "avatarId": avatar_id,
+                "equipList": [
+                    {
+                        "itemId": weapon_id,
+                        "weapon": {"level": 90},
+                        "flat": {"itemType": "ITEM_WEAPON", "rankLevel": 5, "weaponStats": []},
+                    }
+                ],
+            }
+        )
+        assert panel["name"] == name
+        assert panel["weapon"]["name"] == weapon
+        for alias in aliases:
+            assert rank_commands._character_id(alias) == str(avatar_id)
+
+
+def test_panel_7_3_effective_scores_include_elemental_mastery() -> None:
+    artifact = {
+        "flat": {
+            "reliquarySubstats": [
+                {"appendPropId": "FIGHT_PROP_ELEMENT_MASTERY", "statValue": 19.82},
+                {"appendPropId": "FIGHT_PROP_CRITICAL_HURT", "statValue": 6.6},
+            ]
+        }
+    }
+    for name in ["达妮卡", "安娜丝塔夏"]:
+        assert artifact_effective_score(artifact, {}, {}, {"name": name}) == 2.0
 
 
 def test_panel_show_render_image_writes_card(monkeypatch, tmp_path) -> None:
